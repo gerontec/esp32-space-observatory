@@ -8,6 +8,7 @@ DEFAULTS = dict(
     REGION="US",                             # US, EU (ITU Region 1) or APAC (ITU Region 3): which cellular bands are looked at
     SAT_FREQ_MHZ=1992.5,                     # where Direct to Cell satellites are listened for. Decoded so far only on 1992.5 MHz over the US
     CLOCK_PPM="", MAX_DIE_C="",              # CLOCK_PPM: crystal error of the board; empty = measure it on an LTE tower. MAX_DIE_C: pause at this chip temperature; empty = 53 for the C6, 68 for the S3
+    MAX_RECEIVE_S=300,                       # seconds from the first recording until the receiver stops and lets go of the board; start the server again for more. 0: no limit
     HTTP_HOST="127.0.0.1", HTTP_PORT=8080, DATA_DIR="data",
     ALLOW_WEB_ORIGIN="",                     # one web page, for example https://listentospace.com, that may read this station in your browser, the place of the antenna included. Empty = none. It can never give orders
     ADDONS="",                               # optional external hardware, for example "rtlsdr,flipper" (docs/OPTIONAL_HARDWARE.md)
@@ -33,6 +34,7 @@ def load(environ=os.environ, root=ROOT):
         try: s[k] = type(d)(v) if not isinstance(d, str) else str(v)
         except ValueError: raise SystemExit("%s: %r is not a number" % (k, v)) from None
     if not (-90 <= s["LAT"] <= 90 and -180 <= s["LON"] <= 180): raise SystemExit("LAT is -90 to 90, LON is -180 to 180")
+    if s["MAX_RECEIVE_S"] < 0: raise SystemExit("MAX_RECEIVE_S is a number of seconds, or 0 for no limit")
     if s["SHARE_LOCATION_PRECISION"] not in ("grid", "coarse", "none"): raise SystemExit("SHARE_LOCATION_PRECISION is grid, coarse or none")
     s["REGION"] = s["REGION"].upper() or "US"
     if s["REGION"] not in REGIONS: raise SystemExit("REGION is US, EU or APAC. If another program uses that name in your environment, set OBSERVATORY_REGION")

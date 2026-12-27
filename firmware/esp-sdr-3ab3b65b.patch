@@ -1,5 +1,5 @@
 diff --git a/main/CMakeLists.txt b/main/CMakeLists.txt
-index bb82010..da072d2 100644
+index bb82010..dd36468 100644
 --- a/main/CMakeLists.txt
 +++ b/main/CMakeLists.txt
 @@ -17,8 +17,8 @@ if(IDF_TARGET STREQUAL "esp32s31")
@@ -9,7 +9,7 @@ index bb82010..da072d2 100644
 -set(sources "common/burst_serial.c" "common/burst_gpio.c" "common/burst_version.c" "common/spectrum_stats.c" "common/rx_recalibration.c" "common/rx_calibration_state.c")
 -set(dependencies esp_driver_gpio esp_hw_support esp_phy esp_wifi nvs_flash esp_timer esp_driver_uart esp-dsp)
 +set(sources "common/burst_serial.c" "common/burst_version.c" "common/spectrum_stats.c" "common/rx_recalibration.c" "common/rx_calibration_state.c")
-+set(dependencies esp_driver_gptimer esp_hal_wdt esp_driver_gpio esp_hw_support esp_phy esp_wifi nvs_flash esp_timer esp_driver_uart esp-dsp)
++set(dependencies esp_driver_gptimer esp_hal_wdt esp_driver_gpio esp_hw_support esp_phy esp_wifi nvs_flash esp_timer esp_driver_uart esp-dsp esp_psram)
  option(RING_PROBE "Build bounded experimental ring diagnostics (never package)" OFF)
  if(IDF_TARGET STREQUAL "esp32c61" OR IDF_TARGET STREQUAL "esp32c6")
      list(APPEND sources "common/ring_capture.c")
@@ -37,7 +37,7 @@ index bb82010..da072d2 100644
  
  if(IDF_TARGET STREQUAL "esp32s3" OR IDF_TARGET STREQUAL "esp32c3")
 diff --git a/main/common/burst_serial.c b/main/common/burst_serial.c
-index c64c43a..db150c9 100644
+index c64c43a..a7d80d9 100644
 --- a/main/common/burst_serial.c
 +++ b/main/common/burst_serial.c
 @@ -1,6 +1,9 @@
@@ -51,6 +51,15 @@ index c64c43a..db150c9 100644
  #include <stdint.h>
  #include <string.h>
  #include <stdio.h>
+@@ -47,7 +50,7 @@ static bool baud_command(const char *line) {
+             burst_serial_send(response, length);
+             return true;
+         }
+-        unsigned baud = !strcmp(line, "BAUD 1000000") ? 1000000 : !strcmp(line, "BAUD 2000000") ? 2000000 : 0;
++        unsigned baud = !strcmp(line, "BAUD 1000000") ? 1000000 : !strcmp(line, "BAUD 2000000") ? 2000000 : !strcmp(line, "BAUD 921600") ? 921600 : 0;
+         if (!baud) {
+             burst_serial_send("ERR baud_args\n", sizeof("ERR baud_args\n") - 1);
+             return true;
 @@ -95,7 +98,6 @@ void burst_serial_init(void) {
      ESP_ERROR_CHECK(uart_driver_install(UART_NUM_0, 8192, 0, 0, NULL, 0));
      ESP_ERROR_CHECK(uart_flush_input(UART_NUM_0));
@@ -260,14 +269,13 @@ index 42547bc..37225ef 100644
      burst_serial_serve(command);
  }
 diff --git a/main/targets/esp32s3/receiver.c b/main/targets/esp32s3/receiver.c
-index 6b042aa..f8de501 100644
+index 6b042aa..f6ae0e6 100644
 --- a/main/targets/esp32s3/receiver.c
 +++ b/main/targets/esp32s3/receiver.c
 @@ -1,9 +1,11 @@
--/* ESP32-S3 burst SDR over native USB Serial/JTAG and UART0. */
 +/* Modified 2026-12 by Keven Crick for esp32-space-observatory: started without the Wi-Fi driver, tones refused after boot, timed-burst and panorama commands added.
 + * Original: ESP-SDR, Florian Euchner / ESPARGOS, commit 3ab3b65b, GPL-3.0. */
-+/* ESP32-S3 burst SDR over native USB Serial/JTAG. */
+ /* ESP32-S3 burst SDR over native USB Serial/JTAG and UART0. */
  #include <inttypes.h>
  #include <stdbool.h>
  #include <stdio.h>
@@ -365,7 +373,7 @@ index 6b042aa..f8de501 100644
      esp_log_level_set("*", ESP_LOG_NONE);
      esp_err_t e = nvs_flash_init();
      if (e == ESP_ERR_NVS_NO_FREE_PAGES || e == ESP_ERR_NVS_NEW_VERSION_FOUND) {
-@@ -518,23 +518,11 @@ void app_main(void) {
+@@ -518,23 +518,14 @@ void app_main(void) {
          e = nvs_flash_init();
      }
      ESP_ERROR_CHECK(e);
@@ -388,6 +396,9 @@ index 6b042aa..f8de501 100644
 -    ESP_ERROR_CHECK(usb_serial_jtag_driver_uninstall());
      burst_serial_init();
 -    ring_capture_init();
++#if CONFIG_SPIRAM
++    fs_store_init();
++#endif
 +    fs_guard();
      burst_serial_serve(handle_command);
  }
@@ -445,7 +456,7 @@ index 9ceba0d..76e5d47 100644
 +# No background PHY tracking: nothing retunes or calibrates between commands.
 +CONFIG_ESP_PHY_DISABLE_PLL_TRACK=y
 diff --git a/sdkconfig.defaults.esp32s3 b/sdkconfig.defaults.esp32s3
-index 9d8f7b0..4a37c3b 100644
+index 9d8f7b0..187c7d2 100644
 --- a/sdkconfig.defaults.esp32s3
 +++ b/sdkconfig.defaults.esp32s3
 @@ -1,5 +1,5 @@
@@ -455,12 +466,24 @@ index 9d8f7b0..4a37c3b 100644
  CONFIG_ESP_PHY_ENABLE_CERT_TEST=y
  CONFIG_ESP_PHY_DEBUG=y
  CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
-@@ -25,4 +25,9 @@ CONFIG_FREERTOS_UNICORE=y
+@@ -25,4 +25,21 @@ CONFIG_FREERTOS_UNICORE=y
  # The ring banks take 128 KiB more SRAM; frame RX buffers are unused here.
  CONFIG_ESP_WIFI_STATIC_RX_BUFFER_NUM=4
  
 -CONFIG_ESP_SDR_UART_BAUD=2000000
-+# CONFIG_ESP_SDR_UART_ENABLED is not set
++# Both sockets of a board work: native USB, and UART0 behind a USB bridge.
++CONFIG_ESP_SDR_UART_ENABLED=y
++CONFIG_ESP_SDR_UART_BAUD=921600
++CONFIG_ESP_SDR_UART_TX_PIN=43
++CONFIG_ESP_SDR_UART_RX_PIN=44
++
++# PSRAM is looked for at every start and used if it is there (fs_ext.h). Boards without it start all the same. malloc() stays in internal memory.
++CONFIG_SPIRAM=y
++CONFIG_SPIRAM_MODE_OCT=y
++CONFIG_SPIRAM_SPEED_80M=y
++CONFIG_SPIRAM_IGNORE_NOTFOUND=y
++CONFIG_SPIRAM_USE_CAPS_ALLOC=y
++# CONFIG_SPIRAM_MEMTEST is not set
 +
 +# SAFETY: with this option off, IDF disables the USB pads at boot.
 +CONFIG_USJ_ENABLE_USB_SERIAL_JTAG=y

@@ -36,7 +36,8 @@ class Board:
 def check(board):
     """-> [(level, name, text)]"""
     out = []; add = lambda *a: out.append(a)
-    for _ in range(3):
+    for i in range(4):
+        board.p.baudrate = (921600, 2000000)[i % 2]      # for a UART socket, which the observatory leaves at the higher rate; native USB ignores it
         n = "SYNC %d" % (int(time.time() * 1000) % 10 ** 9); board.p.write(b"\n")
         if board.ask(n, n) == n: break
     else:
@@ -69,6 +70,8 @@ def check(board):
     if switch:
         for a in (2, 1, 0): r = board.ask("ANT %d" % a, "OK ANT"); add("PASS" if r == "OK ANT %d" % a else "FAIL", "ANT %d" % a, r or "no answer")
     else: r = board.ask("ANT 2", "OK ANT"); add("PASS" if r == "ERR no_rf_switch" else "FAIL", "no switch", (r or "no answer") + " (right: this board has one fixed antenna, and says so)")
+    r = board.ask("PSRAM", "PSRAM")
+    if r and r.startswith("PSRAM"): m = re.search(r"test_errors=(\d+)", r); add("WARN" if m and int(m[1]) else "PASS", "PSRAM", r)      # firmware that does not know the question answers ERR: nothing to report
     audit("TXAUDIT again")
     return out
 

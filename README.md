@@ -50,7 +50,7 @@ These are unchanged from the earlier releases. Verify with [FIRMWARE-SHA256SUMS.
 
 ### 2. Plug in, find the port, then flash
 
-- Use a USB **data** cable. If your S3 has two sockets, use the native **USB** socket, not the one marked UART or COM. Close serial monitors and browser serial connections first.
+- Use a USB **data** cable. If your S3 has two sockets, use the native **USB** socket for the released images. Firmware built from this branch answers on both, also on the one marked UART or COM. Close serial monitors and browser serial connections first.
 - Look for the port that appears when you plug in: typically `/dev/ttyACM0` on Linux or `/dev/cu.usbmodem…` on macOS. Use that port in the examples below. If the flasher cannot connect, hold **BOOT**, tap **RESET**, then release **BOOT** and try again.
 - Flashing overwrites existing firmware. The command-line route uses `esptool` (in a Python virtual environment). The example is for C6; for S3 replace both `esp32c6` and the file name with the S3 pair above.
 
@@ -91,6 +91,8 @@ Edit `.env` in the repository root: set `SERIAL_PORT` to the detected port, `LAT
 ```bash
 python3 observatory/server.py
 ```
+**It receives for at most 300 seconds,** then lets go of the board; the page stays. Start it again for more, or set another `MAX_RECEIVE_S` in `.env` (0: no limit).
+
 Open http://127.0.0.1:8080/. See [board setup and troubleshooting](firmware/README.md) for the extended reference and [optional hardware](docs/OPTIONAL_HARDWARE.md) before buying amplifiers or antennas.
 
 ### Outside the US: choose your region

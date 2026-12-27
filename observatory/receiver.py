@@ -42,18 +42,43 @@ class Orders:
     def now(s): return s.band if s.band != "auto" and time.time() - s.t < s.HOLD else "auto"
 
 
+RATES = 921600, 2000000                                                   # of a UART socket: after a reset, and while the observatory runs
+
+
+class Limit(Exception):
+    """MAX_RECEIVE_S is over"""
+
+
 class Board:
+    end = math.inf                                                        # when receiving has to be over
+
     def __init__(s, port):
         import serial                                                     # only the live receiver needs it
         p = serial.Serial(); p.port, p.baudrate, p.timeout, p.rts, p.exclusive = port, 921600, 0.2, False, True; p.open()      # exclusive: two programs on one port would take each other's bytes
         try: p.dtr = False
         except OSError: pass                                              # a pseudo terminal has no such line
         s.p, s.buf = p, bytearray(); time.sleep(0.3); p.reset_input_buffer()
-        for _ in range(5):
-            n = b"SYNC %d" % (int(time.time() * 1000) % 10 ** 9); p.write(b"\n" + n + b"\n"); e = time.time() + 1.5; b = b""
-            while time.time() < e and n not in b: b += p.read(max(1, p.in_waiting))
-            if n in b: time.sleep(0.05); p.reset_input_buffer(); return s.identify()
+        for i in range(6):
+            p.baudrate = RATES[i % 2]                                     # native USB ignores this; a board on its UART socket is at the first rate after a reset, and may still be at the second
+            if s.sync(): s.faster(); return s.identify()
         p.close(); raise TimeoutError("no answer on %s: is the firmware of this repository on the board?" % port)
+
+    def sync(s):
+        n = b"SYNC %d" % (int(time.time() * 1000) % 10 ** 9); s.p.write(b"\n" + n + b"\n"); e = time.time() + 1.5; b = b""
+        while time.time() < e and n not in b: b += s.p.read(max(1, s.p.in_waiting))
+        if n in b: time.sleep(0.05); s.p.reset_input_buffer()
+        return n in b
+
+    def faster(s):
+        """on a UART socket: go to the higher rate, and back if the USB bridge cannot follow. A board on native USB answers ERR and stays as it is"""
+        s.p.write(b"BAUD?\n"); r = s.line()
+        if r != "BAUD %d" % RATES[0]: return
+        s.p.write(b"BAUD %d\n" % RATES[1])
+        if not s.line().startswith("OK BAUD"): return
+        time.sleep(0.05); s.p.baudrate = RATES[1]
+        if s.sync(): return
+        s.p.write(b"\nBAUD %d\n" % RATES[0]); time.sleep(0.2); s.p.baudrate = RATES[0]; s.p.reset_input_buffer(); s.buf.clear()
+        if not s.sync(): raise TimeoutError("the serial line does not carry %d baud: replug the board" % RATES[1])
 
     def identify(s):
         """which chip, how fast its cycle counter runs, and whether it has an antenna switch. Firmware v1.2.0 and older does not say, and is only for the C6, which has one"""
@@ -72,6 +97,7 @@ class Board:
         raise TimeoutError("no reply")
 
     def cmd(s, c):
+        if time.time() > s.end: raise Limit
         s.p.write(c.encode() + b"\n"); r = s.line()
         if r.startswith("ERR"): raise RuntimeError("%s: %s" % (c, r))
         return r
@@ -88,6 +114,7 @@ class Board:
         T = ((timing[0] << 16) + timing[1]) * s.mhz // 160; s.p.write(("TB " + " ".join(map(str, [frames] + TB + [T >> 16, T & 65535] + [t * s.mhz // 160 for t in timing[2:]])) + "\n").encode()); good = 0; last = time.time()
         while True:
             d = s.p.read(4096); now = time.time()
+            if now > s.end: s.p.write(b"\n"); raise Limit                 # any line has the board stop
             if d: s.buf += d; last = now
             elif now - last > 6: raise TimeoutError("capture stalled after %d frames" % good)
             while True:
@@ -213,15 +240,19 @@ class Receiver:
 
     def run(s, rounds=None):
         """until stop is set, or for a number of rounds (then errors are not hidden)"""
-        s.b = None
+        s.b = None; most = float(s.cfg.get("MAX_RECEIVE_S", 0)); end = None      # the clock starts with the first connection, and a pause does not stop it
         while not s.stop.is_set() and (rounds is None or s.k < rounds):
             try:
                 if s.orders.paused: s.release(); s.health("paused", "serial port released"); s.stop.wait(2); continue
-                if s.b is None: s.b = Board(s.cfg["SERIAL_PORT"]); s.b.audit(); s.suit(s.b.chip); s.orders.board(s.b.chip); s.hardware = dict(chip=s.b.chip, antenna_switch=s.b.switch); s.hot = float(s.cfg["MAX_DIE_C"] or MAX_DIE_C.get(s.b.chip, 53.0)); log("connected:", s.b.fsid)
+                if s.b is None: s.b = Board(s.cfg["SERIAL_PORT"]); end = end or (time.time() + most if most else math.inf); s.b.end = end; s.b.audit(); s.suit(s.b.chip); s.orders.board(s.b.chip); s.hardware = dict(chip=s.b.chip, antenna_switch=s.b.switch); s.hot = float(s.cfg["MAX_DIE_C"] or MAX_DIE_C.get(s.b.chip, 53.0)); log("connected:", s.b.fsid)
                 s.vital = dict(die_temp_c=s.b.temp(), tx_audit=s.b.audit(), **s.hardware)
                 if s.vital["die_temp_c"] >= s.hot: s.health("cooling", **s.vital); s.stop.wait(35); continue
                 if s.ppm is None: s.calibrate(); continue
                 s.satellites(); s.survey(); s.health("idle", die_temp_c=s.b.temp(), tx_audit=s.b.audit()); s.stop.wait(1 if rounds else 3)
+            except Limit:
+                try: s.b.end = math.inf; time.sleep(0.5); s.b.p.reset_input_buffer(); s.b.buf.clear(); s.release()
+                except (OSError, TimeoutError, RuntimeError): s.b = None
+                log("stopped after %g s of receiving (MAX_RECEIVE_S)" % most); s.health("finished", "the limit of %g s is reached; start again to go on" % most); break
             except Audit as e: s.health("stopped", "transmit audit failed: %s" % e); log("STOP:", e); raise SystemExit(7)
             except (OSError, TimeoutError, RuntimeError, ValueError, subprocess.TimeoutExpired) as e:      # serial errors are OSError
                 if rounds is not None: raise

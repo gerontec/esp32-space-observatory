@@ -206,7 +206,22 @@ Follow [With a board](../README.md#with-a-board) in the main README, from the ta
 - `observatory/server.py` on that board, first 8 minutes: Bluetooth LE packets, the MIB of an LTE tower, and Direct to Cell signals in 6 of 10 looks, one of them with SIB1.
 
 ## ESP32-S3
-Any board with an ESP32-S3, 4 MB of flash or more, and a USB socket that leads to the chip itself, for example an ESP32-S3-DevKitC-1 (N8R2, N16R8) or a XIAO ESP32-S3. **PSRAM is not used:** the firmware is built without it and needs internal memory only, so the same file is for boards with and without it.
+Any board with an ESP32-S3, 4 MB of flash or more, and a USB socket, for example an ESP32-S3-DevKitC-1 (N8R2, N16R8) or a XIAO ESP32-S3. The released image v1.3.0 answers on native USB only and does not use PSRAM. What follows is about firmware built from this branch.
+
+**Both sockets work:** native USB, and UART0 (GPIO 43 and 44) behind a USB bridge. UART0 starts at 921600 baud; the observatory goes to 2,000,000 (`BAUD 2000000`) and back if the bridge cannot follow.
+
+**PSRAM is used if it is there.** The firmware looks for octal PSRAM (such as R8) at every start and tests all of it. Snapshots then wait there while earlier ones are still being sent, so a slow line leaves no gaps in what is heard. A snapshot is taken at most every 35 ms, the pace of a C6. Without PSRAM, or if the test fails, snapshots are meant to be sent one by one as before. `PSRAM` tells what was found. The 2 MB quad PSRAM of R2 modules is not found by this build.
+
+Measured on 27 December 2026 on one ESP32-S3 revision 0.2 (8 MB PSRAM, 16 MB flash, no antenna), over its UART socket at 2,000,000 baud, 16380 samples of 4 bit, all snapshots whole:
+
+| | sent one by one | with PSRAM |
+|---|---|---|
+| Blind search, 110 snapshots: from one to the next | 131 ms | **36 ms** |
+| the same: until all have arrived | 14.6 s | 10.2 s |
+| 40 ms raster, 280 snapshots: from one to the next | 160 ms | **40 ms** |
+| the same: until all have arrived | 45.0 s | 26.8 s |
+
+PSRAM test: 0 errors, write 35 MB/s, read 49 MB/s. Whether the memory's clock adds lines to the spectrum has not been measured, and a board without PSRAM has not been tried with this build.
 
 **Tested on one board:** ESP32-S3 revision 0.2, 16 MB of flash and 8 MB of PSRAM (as on N16R8 modules), 26 December 2026. A board without PSRAM, and boards whose *flash* is octal (such as N32R8V), have not been tried. Reports are welcome.
 
@@ -223,7 +238,7 @@ Download [`esp32s3-space-observatory-v1.3.0-rx-only-merged.bin`](https://github.
   python3 -m esptool --chip esp32s3 --port /dev/ttyACM0 write-flash 0x0 esp32s3-space-observatory-v1.3.0-rx-only-merged.bin
   ```
 
-Many S3 boards have **two USB sockets. Use the one marked `USB`,** not `UART` or `COM`: this firmware answers on the chip's own USB (`USB JTAG/serial debug unit`) only. If the board does not answer the flash tool, hold BOOT, tap RESET, release BOOT. Afterwards unplug it, plug it in again, and run `python3 scripts/check_board.py`. `antenna_check.py` needs an antenna switch and says so.
+Many S3 boards have **two USB sockets. For the released image use the one marked `USB`,** not `UART` or `COM`: it answers on the chip's own USB (`USB JTAG/serial debug unit`) only. Firmware built from this branch answers on both. If the board does not answer the flash tool, hold BOOT, tap RESET, release BOOT. Afterwards unplug it, plug it in again, and run `python3 scripts/check_board.py`. `antenna_check.py` needs an antenna switch and says so.
 
 ### S3 and C6 compared
 | | ESP32-C6 (XIAO) | ESP32-S3 |

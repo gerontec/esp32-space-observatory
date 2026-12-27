@@ -338,6 +338,77 @@ static void fs_gain(void) {
 }
 #endif
 
+/* ---- snapshots wait in external memory (ESP32-S3 with PSRAM) ----
+ * Found at every start; without it, or if it fails its test, snapshots are sent one by one as before. With it a snapshot is taken every FS_PACE_US or later,
+ * the pace of a C6 on USB, while earlier ones are still on their way: a slow line (UART0) then no longer leaves gaps in what is heard. */
+#if CONFIG_SPIRAM
+#include "esp_heap_caps.h"
+#include "esp_psram.h"
+#define FS_PACE_US 35000u
+static uint8_t *fs_store;
+static size_t fs_store_n;
+static uint32_t fs_store_bad, fs_store_wr, fs_store_rd;       /* wrong words of the test at the start; KB/ms, which is MB/s */
+static void fs_store_init(void) {
+    if (!esp_psram_is_initialized()) return;
+    size_t n = heap_caps_get_largest_free_block(MALLOC_CAP_SPIRAM) & ~(size_t)63;
+    if (n < 65536) return;
+    n -= 1024;                                                 /* the heap's own words, and the alignment */
+    volatile uint32_t *w = heap_caps_aligned_alloc(64, n, MALLOC_CAP_SPIRAM);
+    if (!w) return;
+    int64_t a = 0, b = 0, c = 0;
+    for (unsigned pass = 0; pass < 2; pass++) {                /* every word differs from the others, every bit is once 0 and once 1 */
+        const uint32_t x = pass ? 0xffffffffu : 0;
+        a = esp_timer_get_time();
+        for (uint32_t i = 0; i < n / 4; i++) w[i] = i * 0x9e3779b1u ^ x;
+        b = esp_timer_get_time();
+        for (uint32_t i = 0; i < n / 4; i++) fs_store_bad += w[i] != (i * 0x9e3779b1u ^ x);
+        c = esp_timer_get_time();
+        (void)fs_now();
+    }
+    fs_store_wr = (uint32_t)(n / (uint64_t)(b - a));
+    fs_store_rd = (uint32_t)(n / (uint64_t)(c - b));
+    if (fs_store_bad) { heap_caps_free((void *)w); return; }
+    fs_store = (uint8_t *)w;
+    fs_store_n = n;
+}
+/* a ring of equal places; each holds a length and a frame */
+static struct { size_t place, count, head, tail, sent; } fs_queue;
+static bool fs_q_open(size_t frame) {
+    fs_queue.place = (frame + 4 + 63) & ~(size_t)63;
+    fs_queue.count = fs_store_n / fs_queue.place;
+    fs_queue.head = fs_queue.tail = fs_queue.sent = 0;
+    return fs_store && fs_queue.count >= 2;
+}
+static uint8_t *fs_q_at(size_t i) { return fs_store + i % fs_queue.count * fs_queue.place; }
+/* Sends what the line takes, until the queue has room for `room` more frames and the clock says `until`. false: the line is dead for 3 s */
+static bool fs_q_pump(size_t room, uint64_t until, bool all) {
+    int64_t last = esp_timer_get_time();
+    for (;;) {
+        const uint64_t now = fs_now();
+        const bool empty = fs_queue.head == fs_queue.tail;
+        if (all ? empty : now >= until && fs_queue.count - (fs_queue.head - fs_queue.tail) >= room) return true;
+        if (empty) continue;
+        const uint8_t *f = fs_q_at(fs_queue.tail);
+        const uint32_t n = *(const uint32_t *)f;
+        uint8_t part[64];                                      /* small, so that the next snapshot is not late, and in internal memory */
+        const size_t k = n - fs_queue.sent > sizeof part ? sizeof part : n - fs_queue.sent;
+        memcpy(part, f + 4 + fs_queue.sent, k);
+        const size_t s = burst_serial_try_send(part, k);
+        if (s) last = esp_timer_get_time();
+        else if (esp_timer_get_time() - last > 3000000) return false;
+        if ((fs_queue.sent += s) == n) { fs_queue.tail++; fs_queue.sent = 0; }
+    }
+}
+static void fs_q_add(const fs_hdr_t *h, const void *d, uint32_t crc) {
+    uint8_t *f = fs_q_at(fs_queue.head);
+    *(uint32_t *)f = sizeof *h + h->bytes + 4;
+    memcpy(f + 4, h, sizeof *h);
+    memcpy(f + 4 + sizeof *h, d, h->bytes);
+    memcpy(f + 4 + sizeof *h + h->bytes, &crc, 4);
+    fs_queue.head++;
+}
+#endif
+
 static void fs_burst(unsigned count, unsigned n, unsigned rate, unsigned fmt, unsigned shift, uint64_t T, uint32_t phi0, uint32_t W) {
     static fs_hdr_t h;
     char text[160];
@@ -349,8 +420,15 @@ static void fs_burst(unsigned count, unsigned n, unsigned rate, unsigned fmt, un
     W %= Ti;
     uint32_t *d = FS_BUF;
     const char *why = "done";
+#if CONFIG_SPIRAM
+    const bool stored = fs_q_open(sizeof h + (fmt == 4 ? n : fmt == 8 ? 2 * n : packed_size(n)) + 4);
+    uint64_t next = 0;
+#endif
     for (unsigned i = 0; i < count; i++, off = off + W >= Ti ? off + W - Ti : off + W) {
         if (burst_serial_stop_requested()) { why = "host"; break; }
+#if CONFIG_SPIRAM
+        if (stored && !fs_q_pump(1, next, false)) { why = "link"; break; }
+#endif
         for (unsigned j = n - 8; j < n + 4; j++) d[j] = 0xa5a0055au;
         const uint64_t base = fs_now() + 40u * FS_MHZ;
         const uint64_t k = base > off ? (((base - off) << 16) + T - 1) / T : 0;
@@ -376,11 +454,21 @@ static void fs_burst(unsigned count, unsigned n, unsigned rate, unsigned fmt, un
         h.clip = fs_pack(d, n, fmt, shift, &h);
         uint32_t crc = esp_rom_crc32_le(0, (const uint8_t *)&h, sizeof h);
         crc = esp_rom_crc32_le(crc, (const uint8_t *)d, h.bytes);
+#if CONFIG_SPIRAM
+        if (stored) { fs_q_add(&h, d, crc); next = t0 + (uint64_t)FS_PACE_US * FS_MHZ; } else
+#endif
         if (!burst_serial_send(&h, sizeof h) || !burst_serial_send(d, h.bytes) || !burst_serial_send(&crc, 4)) { why = "link"; break; }
         sent++;
         if ((i & 63u) == 63u && fs_temp() >= 73.0f) { why = "hot"; break; }
     }
     fs_filter_off();
+#if CONFIG_SPIRAM
+    if (stored && !strcmp(why, "host")) {                      /* the host has enough: finish the frame that is on its way, drop the rest */
+        if (fs_queue.head != fs_queue.tail) fs_queue.head = fs_queue.tail + (fs_queue.sent ? 1 : 0);
+        sent = fs_queue.tail + (fs_queue.sent ? 1 : 0);
+    }
+    if (stored && strcmp(why, "link") && !fs_q_pump(0, 0, true)) why = "link";
+#endif
     snprintf(text, sizeof text, "\nTBEND %s sent=%" PRIu32 " bad=%" PRIu32 " temp=%.1f tones_after=%" PRIu32 "\n", why, sent, bad, (double)fs_temp(), fs_tone_after);
     burst_serial_send(text, strlen(text));
 }
@@ -399,6 +487,12 @@ static bool fs_command(const char *line) {
         snprintf(t, sizeof t, "FSID chip=%s cpu_mhz=%u gain_max=%u mhz=%u temp=%.1f uptime_us=%" PRId64 " cyc=%" PRIu32 " reset=%d has_rf_switch=%d iq_invert=1\n", CONFIG_IDF_TARGET, FS_MHZ, gm, frequency_mhz, (double)fs_temp(), u, c, (int)esp_reset_reason(), FS_SWITCH);
     } else if (!strcmp(line, "TEMP")) {
         snprintf(t, sizeof t, "TEMP %.1f\n", (double)fs_temp());
+    } else if (!strcmp(line, "PSRAM")) {
+#if CONFIG_SPIRAM
+        snprintf(t, sizeof t, "PSRAM found=%u store=%u test_errors=%" PRIu32 " write_mb_s=%" PRIu32 " read_mb_s=%" PRIu32 "\n", esp_psram_is_initialized() ? (unsigned)esp_psram_get_size() : 0u, (unsigned)fs_store_n, fs_store_bad, fs_store_wr, fs_store_rd);
+#else
+        snprintf(t, sizeof t, "PSRAM found=0 store=0 not_built_in\n");
+#endif
     } else if (!strcmp(line, "TXAUDIT")) {
         snprintf(t, sizeof t, "TXAUDIT rx_only=1 boot_cal_tones=%" PRIu32 " after_boot_blocked=%" PRIu32 " slots=%u\n", fs_tone_boot, fs_tone_after, fs_tone_slots);
     } else if (!strcmp(line, "PLLD")) {
