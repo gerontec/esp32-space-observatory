@@ -212,7 +212,7 @@ Any board with an ESP32-S3, 4 MB of flash or more, and a USB socket, for example
 
 **PSRAM is used if it is there.** The firmware looks for octal PSRAM (such as R8) at every start and tests all of it. Snapshots then wait there while earlier ones are still being sent, so a slow line leaves no gaps in what is heard. A snapshot is taken at most every 35 ms, the pace of a C6. Without PSRAM, or if the test fails, snapshots are meant to be sent one by one as before. `PSRAM` tells what was found. The 2 MB quad PSRAM of R2 modules is not found by this build.
 
-Measured on 27 December 2026 on one ESP32-S3 revision 0.2 (8 MB PSRAM, 16 MB flash, no antenna), over its UART socket at 2,000,000 baud, 16380 samples of 4 bit, all snapshots whole:
+Measured on 27 December 2026 on one ESP32-S3 revision 0.2 (8 MB PSRAM, 16 MB flash, printed antenna), over its UART socket at 2,000,000 baud, 16380 samples of 4 bit, all snapshots whole:
 
 | | sent one by one | with PSRAM |
 |---|---|---|
@@ -220,6 +220,8 @@ Measured on 27 December 2026 on one ESP32-S3 revision 0.2 (8 MB PSRAM, 16 MB fla
 | the same: until all have arrived | 14.6 s | 10.2 s |
 | 40 ms raster, 280 snapshots: from one to the next | 160 ms | **40 ms** |
 | the same: until all have arrived | 45.0 s | 26.8 s |
+
+In 280 s with only the antenna printed on the board, `observatory/receiver.py` found a crystal error of 12.6 ppm and decoded the MIB of one LTE tower on 1845.0 MHz. No satellite was heard on 1992.5 MHz, in Germany. More, and which window antenna to buy: [port report](../docs/esp32-s3-port.pdf).
 
 PSRAM test: 0 errors, write 35 MB/s, read 49 MB/s. Whether the memory's clock adds lines to the spectrum has not been measured, and a board without PSRAM has not been tried with this build.
 
