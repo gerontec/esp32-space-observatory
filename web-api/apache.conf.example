@@ -1,0 +1,16 @@
+# ESP32 Space Observatory: page from here, read-only API from API_HOST: put its address here
+RedirectMatch ^/observatory$ /observatory/
+ProxyPass        /observatory/api/         http://API_HOST:8096/api/ connectiontimeout=5 timeout=20
+ProxyPass        /observatory/docs         http://API_HOST:8096/docs connectiontimeout=5 timeout=20
+ProxyPass        /observatory/openapi.json http://API_HOST:8096/openapi.json connectiontimeout=5 timeout=20
+Alias /observatory/ /var/www/observatory/
+<Directory /var/www/observatory>
+	Options -Indexes
+	AllowOverride None
+	Require all granted
+</Directory>
+<Location /observatory/>
+	<LimitExcept GET>
+		Require all denied
+	</LimitExcept>
+</Location>

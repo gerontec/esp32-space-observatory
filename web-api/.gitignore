@@ -1,0 +1,4 @@
+token.env
+*.db
+unsent/
+__pycache__/
